@@ -15,6 +15,7 @@ func NewCmdTree() *cobra.Command {
 
 	var cmd = &cobra.Command{
 		Use:   "tree <path>",
+		Args:  cobra.ExactArgs(1),
 		Short: "Print folders and files along with their sizes, in a tree structure.",
 		Run: func(cmd *cobra.Command, args []string) {
 			root := args[0]

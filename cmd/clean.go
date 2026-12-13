@@ -199,6 +199,7 @@ func NewCmdClean() *cobra.Command {
 
 	var cmd = &cobra.Command{
 		Use:   "clean <path>",
+		Args:  cobra.ExactArgs(1),
 		Short: "Show a recommendation of folders and files to delete to save space.",
 		Long: `Shows a TUI with a table of files and folders that have been marked as candidates for deletion.
 
