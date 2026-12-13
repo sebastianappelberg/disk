@@ -8,7 +8,6 @@ import (
 	"github.com/sebastianappelberg/disk/pkg/util"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,33 +27,40 @@ func (s SteamGame) GetPaths() []string {
 	return []string{s.Path, s.ManifestPath}
 }
 
-func getSteamGames() ([]SteamGame, error) {
-	games, err := findGames()
+func getSteamGames(steamPath string) ([]SteamGame, error) {
+	games, err := findGames(steamPath)
 	if err != nil {
 		return nil, err
 	}
-	steamUserIds, err := findSteamUserIds()
+	steamUserIds, err := findSteamUserIds(steamPath)
 	if err != nil {
 		return nil, err
 	}
-	configs := getAppConfigs(steamUserIds)
+	configs := getAppConfigs(steamPath, steamUserIds)
 	for i, g := range games {
 		appConf := configs[g.AppId]
 		games[i].LastPlayed = time.Unix(parseInt(appConf.LastPlayed), 0)
 		games[i].Playtime = time.Duration(parseInt(appConf.Playtime)) * time.Minute
 	}
-	// If there are duplicate paths (which happened in the case of Half-Life/Counter-Strike,
-	// prioritize the one with the highest playtime.
-	seen := make(map[string]SteamGame)
-	for i, g := range games {
-		game, ok := seen[g.Path]
+	return dedupeByPath(games), nil
+}
+
+// dedupeByPath removes games that share an installation path (which happened in the case of
+// Half-Life/Counter-Strike), keeping the one with the highest playtime. The order in which
+// paths first appear is preserved.
+func dedupeByPath(games []SteamGame) []SteamGame {
+	index := make(map[string]int, len(games))
+	result := make([]SteamGame, 0, len(games))
+	for _, g := range games {
+		i, ok := index[g.Path]
 		if !ok {
-			seen[g.Path] = g
-		} else if game.Playtime > g.Playtime {
-			games = slices.Delete(games, i, i+1)
+			index[g.Path] = len(result)
+			result = append(result, g)
+		} else if g.Playtime > result[i].Playtime {
+			result[i] = g
 		}
 	}
-	return games, nil
+	return result
 }
 
 type appConfig struct {
@@ -62,10 +68,10 @@ type appConfig struct {
 	Playtime   string // Playtime is in minutes.
 }
 
-func getAppConfigs(userIds []string) map[string]appConfig {
+func getAppConfigs(steamPath string, userIds []string) map[string]appConfig {
 	configs := make(map[string]appConfig)
 	for _, userId := range userIds {
-		config, err := getAppConfig(userId)
+		config, err := getAppConfig(steamPath, userId)
 		if err != nil {
 			continue
 		}
@@ -76,7 +82,7 @@ func getAppConfigs(userIds []string) map[string]appConfig {
 	return configs
 }
 
-func getAppConfig(userId string) (map[string]appConfig, error) {
+func getAppConfig(steamPath, userId string) (map[string]appConfig, error) {
 	type localConfig struct {
 		UserLocalConfigStore struct {
 			Software struct {
@@ -90,36 +96,49 @@ func getAppConfig(userId string) (map[string]appConfig, error) {
 	}
 
 	var config localConfig
-	err := readVdfFile(filepath.Join(getSteamPath(), "userdata", userId, "config", "localconfig.vdf"), &config)
+	err := readVdfFile(filepath.Join(steamPath, "userdata", userId, "config", "localconfig.vdf"), &config)
 	if err != nil {
 		return nil, err
 	}
 	return config.UserLocalConfigStore.Software.Valve.Steam.Apps, nil
 }
 
-func findGames() ([]SteamGame, error) {
-	folders, err := findGameInstallationFolders()
+func findGames(steamPath string) ([]SteamGame, error) {
+	folders, err := findGameInstallationFolders(steamPath)
 	if err != nil {
 		return nil, err
 	}
 	var games []SteamGame
 	for _, folder := range folders {
-		// Read all app manifests.
-		appsFolder := util.SimpleJoin(folder, "steamapps")
-		dir, err := os.ReadDir(appsFolder)
+		libraryGames, err := readLibrary(folder)
 		if err != nil {
-			return nil, err
+			// Skip the library and keep analyzing the others. Either it is unavailable (e.g. on a
+			// disconnected drive), or one of its manifests is unreadable, so that game's install
+			// folder is unknown and may be shared with a game listed here.
+			continue
 		}
-		for _, file := range dir {
-			if strings.HasSuffix(file.Name(), ".acf") {
-				manifestPath := util.SimpleJoin(appsFolder, file.Name())
-				g, err := readGameConfig(manifestPath)
-				if err != nil {
-					return nil, err
-				}
-				g.ManifestPath = manifestPath
-				games = append(games, g)
+		games = append(games, libraryGames...)
+	}
+	return games, nil
+}
+
+// readLibrary reads all app manifests in a library. It fails if any manifest can't be read.
+func readLibrary(folder string) ([]SteamGame, error) {
+	appsFolder := util.SimpleJoin(folder, "steamapps")
+	dir, err := os.ReadDir(appsFolder)
+	if err != nil {
+		return nil, err
+	}
+	var games []SteamGame
+	for _, file := range dir {
+		if strings.HasSuffix(file.Name(), ".acf") {
+			manifestPath := util.SimpleJoin(appsFolder, file.Name())
+			g, err := readGameConfig(manifestPath)
+			if err != nil {
+				return nil, err
 			}
+			g.ManifestPath = manifestPath
+			games = append(games, g)
 		}
 	}
 	return games, nil
@@ -141,6 +160,14 @@ func readGameConfig(path string) (SteamGame, error) {
 	if err != nil {
 		return SteamGame{}, err
 	}
+	if g.AppState.AppId == "" {
+		return SteamGame{}, fmt.Errorf("invalid manifest %s: missing appid", path)
+	}
+	// The game's Path is moved to Trash when the game is cleaned up, so installdir must name
+	// exactly one folder inside "common", never "common" itself or anything outside it.
+	if !isValidInstallDir(g.AppState.InstallDir) {
+		return SteamGame{}, fmt.Errorf("invalid manifest %s: installdir %q is not a single folder name", path, g.AppState.InstallDir)
+	}
 	result := SteamGame{
 		AppId: g.AppState.AppId,
 		Path:  filepath.Join(filepath.Dir(path), "common", g.AppState.InstallDir),
@@ -150,7 +177,14 @@ func readGameConfig(path string) (SteamGame, error) {
 	return result, nil
 }
 
-func findGameInstallationFolders() ([]string, error) {
+// isValidInstallDir reports whether name is a single folder name: not empty, "." or "..", without
+// path separators or wildcards (which the Windows shell expands), and without leading or trailing
+// spaces or dots (which Windows strips, so "common/.. " would mean "common/..").
+func isValidInstallDir(name string) bool {
+	return name != "" && !strings.ContainsAny(name, `/\*?`) && strings.Trim(name, " .") == name
+}
+
+func findGameInstallationFolders(steamPath string) ([]string, error) {
 	type libraryConfig struct {
 		Path      string `json:"path"`      // Path is the root of the library. I.e. that's where you'll find your games installed.
 		TotalSize string `json:"totalsize"` // TotalSize the size of all the games in the library in bytes. "0" means the library is empty.
@@ -159,7 +193,7 @@ func findGameInstallationFolders() ([]string, error) {
 		LibraryFolders map[string]libraryConfig `json:"libraryfolders"`
 	}
 
-	libraryFoldersPath := filepath.Join(getSteamPath(), "steamapps", "libraryfolders.vdf")
+	libraryFoldersPath := filepath.Join(steamPath, "steamapps", "libraryfolders.vdf")
 	var config libraryFoldersWrapper
 	err := readVdfFile(libraryFoldersPath, &config)
 	if err != nil {
@@ -174,12 +208,12 @@ func findGameInstallationFolders() ([]string, error) {
 	return paths, nil
 }
 
-func findSteamUserIds() ([]string, error) {
+func findSteamUserIds(steamPath string) ([]string, error) {
 	type loginUsersWrapper struct {
 		Users map[string]interface{} `json:"users"`
 	}
 
-	configPath := filepath.Join(getSteamPath(), "config", "loginusers.vdf")
+	configPath := filepath.Join(steamPath, "config", "loginusers.vdf")
 	var config loginUsersWrapper
 	err := readVdfFile(configPath, &config)
 	if err != nil {

@@ -5,22 +5,18 @@ package games
 import (
 	"errors"
 	"os"
+	"path/filepath"
 )
 
-func getSteamPath() string {
-	path, err := getLinuxSteamPath()
-	if err != nil {
-		panic(err)
+func getSteamPath() (string, error) {
+	var paths []string
+	if home, err := os.UserHomeDir(); err == nil {
+		paths = append(paths,
+			filepath.Join(home, ".steam", "steam"),
+			filepath.Join(home, ".local", "share", "Steam"),
+		)
 	}
-	return path
-}
-
-func getLinuxSteamPath() (string, error) {
-	paths := []string{
-		os.ExpandEnv("$HOME/.steam/steam"),
-		os.ExpandEnv("$HOME/.local/share/Steam"),
-		"/usr/lib/steam",
-	}
+	paths = append(paths, "/usr/lib/steam")
 	for _, path := range paths {
 		if _, err := os.Stat(path); err == nil {
 			return path, nil

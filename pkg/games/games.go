@@ -35,7 +35,11 @@ func NewAnalyzer(options ...AnalyzerOption) *Analyzer {
 }
 
 func (a *Analyzer) Analyze() ([]SteamGame, error) {
-	gms, err := getSteamGames()
+	steamPath, err := getSteamPath()
+	if err != nil {
+		return nil, err
+	}
+	gms, err := getSteamGames(steamPath)
 	if err != nil {
 		return nil, err
 	}
