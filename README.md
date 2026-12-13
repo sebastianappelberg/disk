@@ -77,6 +77,11 @@ brew tap sebastianappelberg/homebrew-tap
 brew install disk
 ```
 
+On macOS, `disk clean` moves items to the Trash through Finder, so Finder's "Put Back" works. The first deletion may
+show a prompt asking to let your terminal control Finder. If you deny it, deletions fail with a "not allowed to control
+Finder" error; you can allow it later under System Settings > Privacy & Security > Automation. Symbolic links are never
+moved to the Trash on macOS; deleting one fails with an error naming the link, and nothing in that item is moved.
+
 Using Go:
 ```
 go install github.com/sebastianappelberg/disk@latest
