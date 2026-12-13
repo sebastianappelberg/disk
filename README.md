@@ -18,6 +18,7 @@ Examples of files and folders it will suggest:
 - Clutter in the form caches, dependency folders, build folders, etc. above a given size and age.
 - Steam games you haven't played in a while.
 - Movies and TV shows that are easy to get a hold of even if you delete them.
+- On macOS: caches, logs and Xcode data that nothing has touched in a while, whatever `<path>` is (see below).
 
 To execute it run:
 ```
@@ -26,11 +27,42 @@ disk clean <path>
 It has the following flags, though hopefully the defaults are good enough that you don't have to bother with them: 
 ```
 Flags:
-  -h, --help               help for clean
-  -p, --max-playtime int   Maximum playtime of games to include in analysis results specified in hours. (default 20)
-  -a, --min-age int        Minimum age of files to include in analysis results specified in days. (default 90)
-  -s, --min-size int       Minimum size of files to include in analysis results specified in megabytes. (default 50)
+  -c, --cache-min-age int   Minimum age of macOS cache entries to include in analysis results specified in days. (default 30)
+  -h, --help                help for clean
+  -p, --max-playtime int    Maximum playtime of games to include in analysis results specified in hours. (default 20)
+  -a, --min-age int         Minimum age of files to include in analysis results specified in days. (default 90)
+  -s, --min-size int        Minimum size of files to include in analysis results specified in megabytes. (default 50)
 ```
+
+### macOS caches
+
+On macOS, `disk clean` always suggests entries from the following locations, no matter which `<path>` you pass.
+Caches and developer data in them are regenerated when needed, at the cost of a re-download or a rebuild. Logs are not
+regenerated, but they're disposable: removing them only loses log history.
+Every file and folder directly inside a location is its own row; symlinks and locations reached through a symlink are
+skipped.
+
+| Location | Contents |
+|---|---|
+| `~/Library/Caches` | App and tool caches (Homebrew, go-build, pip, Yarn, JetBrains, ...). |
+| `~/Library/Logs` | Logs and crash reports. |
+| `~/Library/Developer/Xcode/DerivedData` | Xcode build output and indexes per project. |
+| `~/Library/Developer/Xcode/{iOS,watchOS,tvOS,visionOS} DeviceSupport` | Debug symbols per device OS version, copied again when a device is connected. |
+| `~/Library/Developer/CoreSimulator/Caches` | Simulator caches. |
+| `~/Library/Developer/Xcode/DocumentationCache` | Downloaded developer documentation. |
+| `~/Library/Developer/Xcode/UserData/Previews` | SwiftUI preview simulators. |
+
+An entry is suggested when it's at least `--min-size` and nothing inside it has been modified for `--cache-min-age` days
+(30 by default). Tools tend to write deep inside their cache folder, so the last modification of anything inside the entry
+is used rather than the entry's own date. `--min-age` doesn't apply to these entries.
+
+Other suggestions inside these locations, e.g. a `cache` folder in `~/Library/Caches`, are left to these rules too.
+
+`~/.cache` is deliberately not scanned, because tools keep credentials there too.
+
+The cache analyzer deliberately doesn't cover Xcode `Archives` (needed to symbolicate crash reports), simulator devices
+or iPhone backups. This only limits the cache analyzer: the clutter, games and media rules still apply to folders under
+`<path>` as usual.
 
 The two other commands are there to help you find the appropriate `path` to run `disk clean` on.
 ```

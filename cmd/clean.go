@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/sebastianappelberg/disk/pkg/caches"
 	"github.com/sebastianappelberg/disk/pkg/clean"
 	"github.com/sebastianappelberg/disk/pkg/storage"
 	"github.com/sebastianappelberg/mathx"
@@ -161,6 +162,7 @@ Examples of files and folders it will suggest:
 - Clutter in the form caches, dependency folders, build folders, etc. above a given size and age.
 - Steam games you haven't played in a while.
 - Movies and TV shows that are easy to get a hold of even if you delete them.
+- On macOS: caches, logs and Xcode data nothing has touched in a while (30 days by default), whatever path you run it on.
 
 If you exclude a file it will be excluded for all future runs of the **disk clean** command.
 To reset your excluded files, delete the "$HOME/.disk/user_config_cache" file. 
@@ -193,6 +195,7 @@ func NewCmdClean() *cobra.Command {
 	var minSize int
 	var minAge int
 	var maxPlaytime int
+	var cacheMinAge int
 
 	var cmd = &cobra.Command{
 		Use:   "clean <path>",
@@ -202,7 +205,8 @@ func NewCmdClean() *cobra.Command {
 Examples of files and folders it will suggest:
 - Clutter in the form caches, dependency folders, build folders, etc. above a given size and age.
 - Steam games you haven't played in a while.
-- Movies and TV shows that are easy to get a hold of even if you delete them. 
+- Movies and TV shows that are easy to get a hold of even if you delete them.
+- On macOS: caches, logs and Xcode data nothing has touched in a while (30 days by default), wherever <path> points.
 `,
 		Run: func(cmd *cobra.Command, args []string) {
 			// To be nice on the user's CPU this command will only use 1/2 of the available CPUs.
@@ -219,6 +223,7 @@ Examples of files and folders it will suggest:
 				MinAge:      minAge,
 				MinSize:     minSize,
 				MaxPlaytime: maxPlaytime,
+				CacheMinAge: &cacheMinAge,
 			})
 
 			for _, file := range cleanableFiles {
@@ -304,6 +309,7 @@ Examples of files and folders it will suggest:
 
 	cmd.Flags().IntVarP(&minSize, "min-size", "s", 50, "Minimum size of files to include in analysis results specified in megabytes.")
 	cmd.Flags().IntVarP(&minAge, "min-age", "a", 90, "Minimum age of files to include in analysis results specified in days.")
+	cmd.Flags().IntVarP(&cacheMinAge, "cache-min-age", "c", caches.DefaultMinAge, "Minimum age of macOS cache entries to include in analysis results specified in days.")
 	cmd.Flags().IntVarP(&maxPlaytime, "max-playtime", "p", 20, "Maximum playtime of games to include in analysis results specified in hours.")
 
 	return cmd

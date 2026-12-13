@@ -1,9 +1,12 @@
 package storage
 
 import (
+	"errors"
 	"github.com/sebastianappelberg/disk/pkg/util"
+	"io/fs"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -62,6 +65,8 @@ type FileWalker[T any] struct {
 	mapper    Mapper[T]
 	wg        sync.WaitGroup
 	semaphore chan struct{}
+	// incomplete is set when an entry couldn't be read, e.g. because of missing permissions.
+	incomplete atomic.Bool
 }
 
 type FileWalkerOption[T any] func(*FileWalker[T])
@@ -112,12 +117,14 @@ func (w *FileWalker[T]) getFiles(dir string, entryCh chan<- T) {
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {
+		w.markIncomplete(err)
 		return
 	}
 
 	for _, e := range entries {
 		info, err := e.Info()
 		if err != nil {
+			w.markIncomplete(err)
 			continue
 		}
 		file := File{
@@ -144,5 +151,17 @@ func (w *FileWalker[T]) getFiles(dir string, entryCh chan<- T) {
 
 		w.wg.Add(1)
 		go w.getFiles(file.GetPath(), entryCh)
+	}
+}
+
+// Incomplete reports whether any entry couldn't be read during the walks so far. Entries that disappeared while
+// walking don't count: they no longer take up space.
+func (w *FileWalker[T]) Incomplete() bool {
+	return w.incomplete.Load()
+}
+
+func (w *FileWalker[T]) markIncomplete(err error) {
+	if !errors.Is(err, fs.ErrNotExist) {
+		w.incomplete.Store(true)
 	}
 }
