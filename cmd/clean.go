@@ -13,7 +13,9 @@ import (
 	"github.com/sebastianappelberg/disk/pkg/storage"
 	"github.com/sebastianappelberg/mathx"
 	"github.com/spf13/cobra"
+	"io"
 	"log"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -60,6 +62,9 @@ type model struct {
 	total          int64
 	cleanableFiles []clean.CleanableFile
 	inProgressWg   *sync.WaitGroup
+	unshown        *unshownErrors
+	// errMsg is shown in the bottom bar in place of the help when set.
+	errMsg string
 }
 
 func (m model) Init() tea.Cmd {
@@ -68,7 +73,7 @@ func (m model) Init() tea.Cmd {
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	var cmd tea.Cmd
+	var cmd, removeCmd tea.Cmd
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		height := msg.Height - 5
@@ -77,6 +82,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.dialogWidth = msg.Width - m.tableWidth - 14
 		m.dialogHeight = height + 3
 	case tea.KeyMsg:
+		// An error from a failed removal is shown until the next key press.
+		m.errMsg = ""
 		switch msg.String() {
 		case "esc":
 			if m.table.Focused() {
@@ -101,20 +108,100 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cursor := m.table.Cursor()
 			if len(m.table.Rows()) > 0 && cursor < len(m.table.Rows()) {
 				file := m.cleanableFiles[cursor]
+				row := m.table.Rows()[cursor]
 				m.totalReclaimed += file.Size
-				m.asyncAction(func() {
-					err := file.Remove()
-					if err != nil {
-						log.Printf("error putting %q in the trash: %v", file.Path, err)
-					}
-				})
+				removeCmd = m.removeCmd(file, row, cursor)
 				m.cleanableFiles = slices.Delete(m.cleanableFiles, cursor, cursor+1)
 				m.table.SetRows(slices.Delete(m.table.Rows(), cursor, cursor+1))
 			}
 		}
+	case *removeResultMsg:
+		m.unshown.remove(msg)
+		if msg.err != nil {
+			// Undo what the remove key did, so the item can be retried or excluded.
+			m.totalReclaimed -= msg.file.Size
+			i := min(msg.index, len(m.cleanableFiles))
+			cursor := m.table.Cursor()
+			if cursor >= i {
+				// Keep the selected row selected when the restored row is
+				// inserted above it.
+				cursor++
+			}
+			m.cleanableFiles = slices.Insert(m.cleanableFiles, i, msg.file)
+			m.table.SetRows(slices.Insert(m.table.Rows(), i, msg.row))
+			// SetCursor also clamps a cursor of -1, which moving around an
+			// empty table leaves behind, back onto a row.
+			m.table.SetCursor(cursor)
+			m.errMsg = msg.Error()
+		}
+		return m, nil
 	}
 	m.table, cmd = m.table.Update(msg)
+	if removeCmd != nil {
+		// Return the removal on its own rather than in a tea.Batch: a batch
+		// is unpacked by a later message, which never comes if the user quits
+		// first, and then inProgressWg.Wait() after Run() would block forever.
+		// The table returns no command for the remove keys.
+		return m, removeCmd
+	}
 	return m, cmd
+}
+
+// removeResultMsg reports the outcome of moving a file to the Trash.
+type removeResultMsg struct {
+	file  clean.CleanableFile
+	row   table.Row
+	index int
+	err   error
+}
+
+func (r *removeResultMsg) Error() string {
+	return fmt.Sprintf("Could not move %s to the Trash: %v", r.file.Path, r.err)
+}
+
+// removeCmd returns a command that moves file to the Trash and reports the
+// result. It counts as in progress on inProgressWg from the moment it is
+// created, because Bubble Tea doesn't wait for pending commands on quit.
+// A failure is also kept in m.unshown until Update has shown it.
+func (m model) removeCmd(file clean.CleanableFile, row table.Row, index int) tea.Cmd {
+	m.inProgressWg.Add(1)
+	return func() tea.Msg {
+		defer m.inProgressWg.Done()
+		msg := &removeResultMsg{file: file, row: row, index: index, err: file.Remove()}
+		if msg.err != nil {
+			m.unshown.add(msg)
+		}
+		return msg
+	}
+}
+
+// unshownErrors holds failed removals the TUI hasn't shown yet. Bubble Tea
+// drops messages that arrive after the user quits, so what is left here once
+// all removals have finished gets printed after the TUI exits.
+type unshownErrors struct {
+	mu   sync.Mutex
+	msgs []*removeResultMsg
+}
+
+func (u *unshownErrors) add(msg *removeResultMsg) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.msgs = append(u.msgs, msg)
+}
+
+func (u *unshownErrors) remove(msg *removeResultMsg) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.msgs = slices.DeleteFunc(u.msgs, func(m *removeResultMsg) bool { return m == msg })
+}
+
+// report writes one line per unshown error to w.
+func (u *unshownErrors) report(w io.Writer) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, msg := range u.msgs {
+		fmt.Fprintln(w, msg.Error())
+	}
 }
 
 func (m model) asyncAction(action func()) {
@@ -149,9 +236,21 @@ func (m model) tableView() string {
 func (m model) bottomView() string {
 	return baseStyle.Render(
 		lipgloss.JoinHorizontal(lipgloss.Right,
-			" "+m.help.ShortHelpView(m.keyMap.ShortHelp()),
+			m.statusView(),
 			m.reclaimedSpaceView(),
 		))
+}
+
+var errorStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("9"))
+
+// statusView shows the error from a failed removal if there is one, otherwise
+// the key help. The error is cut to the width the help normally takes, so the
+// bottom bar keeps its layout.
+func (m model) statusView() string {
+	if m.errMsg != "" {
+		return errorStyle.MaxWidth(minTableWidth).MaxHeight(1).Render(" " + m.errMsg)
+	}
+	return " " + m.help.ShortHelpView(m.keyMap.ShortHelp())
 }
 
 func (m model) dialogView() string {
@@ -298,6 +397,7 @@ Examples of files and folders it will suggest:
 				total:          total,
 				cleanableFiles: cleanableFiles,
 				inProgressWg:   &sync.WaitGroup{},
+				unshown:        &unshownErrors{},
 			}
 
 			_, err := tea.NewProgram(m, tea.WithMouseCellMotion(), tea.WithAltScreen()).Run()
@@ -307,6 +407,7 @@ Examples of files and folders it will suggest:
 
 			// TODO: Run spinner.
 			m.inProgressWg.Wait()
+			m.unshown.report(os.Stderr)
 			// TODO: Print deletion report. x files deleted, x GB reclaimed.
 		},
 	}
