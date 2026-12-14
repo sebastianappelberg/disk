@@ -91,7 +91,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.asyncAction(func() {
 					file.Exclude()
 				})
-				slices.Delete(m.cleanableFiles, cursor, cursor+1)
+				m.cleanableFiles = slices.Delete(m.cleanableFiles, cursor, cursor+1)
 				m.table.SetRows(slices.Delete(m.table.Rows(), cursor, cursor+1))
 			}
 		case "w", "backspace":
@@ -105,7 +105,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						log.Printf("error putting %q in the trash: %v", file.Path, err)
 					}
 				})
-				slices.Delete(m.cleanableFiles, cursor, cursor+1)
+				m.cleanableFiles = slices.Delete(m.cleanableFiles, cursor, cursor+1)
 				m.table.SetRows(slices.Delete(m.table.Rows(), cursor, cursor+1))
 			}
 		}
