@@ -45,6 +45,9 @@ func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{{k.Up, k.Down, k.Delete}}
 }
 
+// model is the clean TUI. totalReclaimed is the size moved to the Trash this
+// run; total is the reclaimable size: what is still listed plus what has been
+// reclaimed.
 type model struct {
 	table          table.Model
 	help           help.Model
@@ -98,7 +101,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cursor := m.table.Cursor()
 			if len(m.table.Rows()) > 0 && cursor < len(m.table.Rows()) {
 				file := m.cleanableFiles[cursor]
-				m.total += file.Size
+				m.totalReclaimed += file.Size
 				m.asyncAction(func() {
 					err := file.Remove()
 					if err != nil {
