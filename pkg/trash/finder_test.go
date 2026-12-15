@@ -41,9 +41,10 @@ func writeFiles(t *testing.T, names ...string) []string {
 
 // Awkward paths reach osascript exactly, as arguments after the fixed script.
 func TestFinderPutPassesPathsAsArguments(t *testing.T) {
-	paths := writeFiles(t, "plain", `with "quotes" and spaces`, `x" & do shell script "echo pwned`, "ünïcödé 日本語", "new\nline")
+	// Create the stand-in first: it skips on Windows, which rejects these file names.
 	out := filepath.Join(t.TempDir(), "args")
 	bin := fakeOsascript(t, `for a in "$@"; do printf '%s\0' "$a"; done > "`+out+`"`)
+	paths := writeFiles(t, "plain", `with "quotes" and spaces`, `x" & do shell script "echo pwned`, "ünïcödé 日本語", "new\nline")
 	if err := finderPut(bin, time.Minute, paths); err != nil {
 		t.Fatal(err)
 	}

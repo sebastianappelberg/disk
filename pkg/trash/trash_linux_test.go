@@ -3,9 +3,11 @@
 package trash
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -37,9 +39,11 @@ func readFile(t *testing.T, path string) string {
 	return string(b)
 }
 
+// assertTrashInfo checks infoPath records origPath, URL-escaped as the spec requires.
 func assertTrashInfo(t *testing.T, infoPath, origPath string) {
 	t.Helper()
-	want := regexp.MustCompile(`^\[Trash Info\]\nPath=` + regexp.QuoteMeta(origPath) +
+	escaped := (&url.URL{Path: origPath}).EscapedPath()
+	want := regexp.MustCompile(`^\[Trash Info\]\nPath=` + regexp.QuoteMeta(escaped) +
 		`\nDeletionDate=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\n$`)
 	if got := readFile(t, infoPath); !want.MatchString(got) {
 		t.Errorf("%s = %q, want match for %s", infoPath, got, want)
@@ -60,9 +64,12 @@ func TestPutCreatesMissingTrash(t *testing.T) {
 	if got := readFile(t, filepath.Join(trashDir, "files", "a file.txt")); got != "data" {
 		t.Errorf("trashed content = %q", got)
 	}
+	info := filepath.Join(trashDir, "info", "a file.txt.trashinfo")
+	assertTrashInfo(t, info, src)
 	// Spaces are URL-escaped in Path=.
-	escaped := filepath.Join(filepath.Dir(src), "a%20file.txt")
-	assertTrashInfo(t, filepath.Join(trashDir, "info", "a file.txt.trashinfo"), escaped)
+	if got := readFile(t, info); !strings.Contains(got, "/a%20file.txt\n") {
+		t.Errorf("Path= not escaped: %q", got)
+	}
 }
 
 func TestPutSameNameTwice(t *testing.T) {

@@ -22,6 +22,8 @@ func redirectTrash(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("needs a Trash that can be redirected to a temp dir")
 	}
+	// The Linux Trash ignores a relative XDG_DATA_HOME and falls back to the
+	// real one, and t.TempDir is relative when TMPDIR is.
 	dataHome, err := filepath.Abs(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
